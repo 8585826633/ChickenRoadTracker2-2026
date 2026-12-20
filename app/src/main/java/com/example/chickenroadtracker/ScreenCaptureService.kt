@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -16,6 +17,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.view.Surface
+import android.view.WindowManager
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ScreenCaptureService : Service() {
 
@@ -25,11 +32,21 @@ class ScreenCaptureService : Service() {
     private var worker: HandlerThread? = null
     private var handler: Handler? = null
 
+    private val recognizer by lazy {
+        TextRecognition.getClient(
+            TextRecognizerOptions.DEFAULT_OPTIONS
+        )
+    }
+
+    private val processing = AtomicBoolean(false)
+
     override fun onStartCommand(
         intent: Intent?,
         flags: Int,
         startId: Int
     ): Int {
+
+        if (projection != null) return START_NOT_STICKY
 
         val channelId = "screen_capture"
 
@@ -39,6 +56,7 @@ class ScreenCaptureService : Service() {
                 "Screen Observation",
                 NotificationManager.IMPORTANCE_LOW
             )
+
             getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(channel)
         }
@@ -48,7 +66,7 @@ class ScreenCaptureService : Service() {
         } else {
             Notification.Builder(this)
         }
-            .setContentTitle("Chicken Road Tracker")
+            .setContentTitle("Chicken Road Tracker 4.0")
             .setContentText("Screen observation active")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .build()
@@ -64,25 +82,26 @@ class ScreenCaptureService : Service() {
         }
 
         val resultCode = intent?.getIntExtra("resultCode", 0) ?: 0
-        val data = if (Build.VERSION.SDK_INT >= 33) {
+
+        val data: Intent? = if (Build.VERSION.SDK_INT >= 33) {
             intent?.getParcelableExtra("data", Intent::class.java)
         } else {
             @Suppress("DEPRECATION")
-            intent?.getParcelableExtra<Intent>("data")
+            intent?.getParcelableExtra("data")
         }
 
-        if (resultCode != RESULT_OK_CODE || data == null) {
+        if (resultCode != -1 || data == null) {
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val manager = getSystemService(
-            MEDIA_PROJECTION_SERVICE
-        ) as MediaProjectionManager
+        try {
+            val manager = getSystemService(
+                MEDIA_PROJECTION_SERVICE
+            ) as MediaProjectionManager
 
-        projection = manager.getMediaProjection(resultCode, data)
+            projection = manager.getMediaProjection(resultCode, data)
 
-        if (Build.VERSION.SDK_INT >= 34) {
             projection?.registerCallback(
                 object : MediaProjection.Callback() {
                     override fun onStop() {
@@ -92,65 +111,153 @@ class ScreenCaptureService : Service() {
                 },
                 Handler(mainLooper)
             )
+
+            worker = HandlerThread("ScreenObserver").also {
+                it.start()
+            }
+
+            handler = Handler(worker!!.looper)
+
+            val metrics = resources.displayMetrics
+            val width = metrics.widthPixels
+            val height = metrics.heightPixels
+            val density = metrics.densityDpi
+
+            imageReader = ImageReader.newInstance(
+                width,
+                height,
+                PixelFormat.RGBA_8888,
+                2
+            )
+
+            imageReader?.setOnImageAvailableListener(
+                { reader ->
+                    processLatestImage(reader)
+                },
+                handler
+            )
+
+            virtualDisplay = projection?.createVirtualDisplay(
+                "ChickenRoadObservation",
+                width,
+                height,
+                density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader?.surface,
+                null,
+                handler
+            )
+
+            getSharedPreferences("tracker", MODE_PRIVATE)
+                .edit()
+                .putBoolean("capture_active", true)
+                .putString("ocr_text", "Screen observation started")
+                .apply()
+
+        } catch (e: Exception) {
+            getSharedPreferences("tracker", MODE_PRIVATE)
+                .edit()
+                .putBoolean("capture_active", false)
+                .putString("ocr_text", "Capture error: ${e.message}")
+                .apply()
+
+            stopSelf()
         }
-
-        worker = HandlerThread("ScreenObserver").also {
-            it.start()
-        }
-        handler = Handler(worker!!.looper)
-
-        val metrics = resources.displayMetrics
-        val width = metrics.widthPixels
-        val height = metrics.heightPixels
-        val density = metrics.densityDpi
-
-        imageReader = ImageReader.newInstance(
-            width,
-            height,
-            PixelFormat.RGBA_8888,
-            2
-        )
-
-        virtualDisplay = projection?.createVirtualDisplay(
-            "ChickenRoadObservation",
-            width,
-            height,
-            density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader?.surface,
-            null,
-            handler
-        )
-
-        imageReader?.setOnImageAvailableListener({ reader ->
-            val image = reader.acquireLatestImage()
-            image?.close()
-        }, handler)
 
         return START_NOT_STICKY
     }
 
+    private fun processLatestImage(reader: ImageReader) {
+        val image = try {
+            reader.acquireLatestImage()
+        } catch (e: Exception) {
+            null
+        } ?: return
+
+        val autoEnabled = getSharedPreferences(
+            "tracker",
+            MODE_PRIVATE
+        ).getBoolean("auto_analysis", false)
+
+        if (!autoEnabled || !processing.compareAndSet(false, true)) {
+            image.close()
+            return
+        }
+
+        val rotation = when (
+            (getSystemService(WINDOW_SERVICE) as WindowManager)
+                .defaultDisplay.rotation
+        ) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+
+        try {
+            val input = InputImage.fromMediaImage(image, rotation)
+
+            recognizer.process(input)
+                .addOnSuccessListener { result ->
+                    val text = result.text.trim()
+
+                    if (text.isNotEmpty()) {
+                        getSharedPreferences("tracker", MODE_PRIVATE)
+                            .edit()
+                            .putString("ocr_text", text.take(1200))
+                            .apply()
+                    }
+                }
+                .addOnFailureListener {
+                    getSharedPreferences("tracker", MODE_PRIVATE)
+                        .edit()
+                        .putString("ocr_text", "OCR could not read the screen")
+                        .apply()
+                }
+                .addOnCompleteListener {
+                    image.close()
+                    processing.set(false)
+                }
+
+        } catch (e: Exception) {
+            image.close()
+            processing.set(false)
+        }
+    }
+
     private fun releaseCapture() {
+        getSharedPreferences("tracker", MODE_PRIVATE)
+            .edit()
+            .putBoolean("capture_active", false)
+            .apply()
+
         virtualDisplay?.release()
         virtualDisplay = null
 
+        imageReader?.setOnImageAvailableListener(null, null)
         imageReader?.close()
         imageReader = null
 
-        worker?.quitSafely()
-        worker = null
+        projection?.unregisterCallback(
+            object : MediaProjection.Callback() {}
+        )
 
         projection = null
+
+        worker?.quitSafely()
+        worker = null
+        handler = null
+
+        if (processing.get()) {
+            processing.set(false)
+        }
     }
 
     override fun onDestroy() {
         releaseCapture()
+        recognizer.close()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-
-    companion object {
-        private const val RESULT_OK_CODE = -1
-    }
 }
