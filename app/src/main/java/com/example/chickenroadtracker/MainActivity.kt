@@ -20,12 +20,12 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Chicken Road Tracker"
+            text = "Chicken Road Tracker 2.0"
             textSize = 24f
         }
 
-        val button = Button(this).apply {
-            text = "Enable Floating Overlay"
+        val startButton = Button(this).apply {
+            text = "Start Overlay"
             setOnClickListener {
                 if (!Settings.canDrawOverlays(this@MainActivity)) {
                     val intent = Intent(
@@ -41,8 +41,25 @@ class MainActivity : Activity() {
             }
         }
 
+        val stopButton = Button(this).apply {
+            text = "Stop Overlay"
+            setOnClickListener {
+                stopService(
+                    Intent(this@MainActivity, OverlayService::class.java)
+                )
+            }
+        }
+
+        val note = TextView(this).apply {
+            text = "Note: This app does not predict future game results."
+            textSize = 14f
+        }
+
         layout.addView(title)
-        layout.addView(button)
+        layout.addView(startButton)
+        layout.addView(stopButton)
+        layout.addView(note)
+
         setContentView(layout)
     }
 }
