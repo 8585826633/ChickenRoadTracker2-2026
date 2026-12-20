@@ -6,10 +6,9 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.PixelFormat
+import android.graphics.ImageFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
-import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -32,13 +31,15 @@ class ScreenCaptureService : Service() {
     private var worker: HandlerThread? = null
     private var handler: Handler? = null
 
+    private val processing = AtomicBoolean(false)
+
     private val recognizer by lazy {
         TextRecognition.getClient(
             TextRecognizerOptions.DEFAULT_OPTIONS
         )
     }
 
-    private val processing = AtomicBoolean(false)
+    private var callback: MediaProjection.Callback? = null
 
     override fun onStartCommand(
         intent: Intent?,
@@ -90,7 +91,7 @@ class ScreenCaptureService : Service() {
             intent?.getParcelableExtra("data")
         }
 
-        if (resultCode != -1 || data == null) {
+        if (resultCode != RESULT_OK_CODE || data == null) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -102,13 +103,15 @@ class ScreenCaptureService : Service() {
 
             projection = manager.getMediaProjection(resultCode, data)
 
+            callback = object : MediaProjection.Callback() {
+                override fun onStop() {
+                    releaseCapture()
+                    stopSelf()
+                }
+            }
+
             projection?.registerCallback(
-                object : MediaProjection.Callback() {
-                    override fun onStop() {
-                        releaseCapture()
-                        stopSelf()
-                    }
-                },
+                callback!!,
                 Handler(mainLooper)
             )
 
@@ -126,14 +129,12 @@ class ScreenCaptureService : Service() {
             imageReader = ImageReader.newInstance(
                 width,
                 height,
-                PixelFormat.RGBA_8888,
+                ImageFormat.YUV_420_888,
                 2
             )
 
             imageReader?.setOnImageAvailableListener(
-                { reader ->
-                    processLatestImage(reader)
-                },
+                { reader -> processLatestImage(reader) },
                 handler
             )
 
@@ -168,6 +169,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun processLatestImage(reader: ImageReader) {
+
         val image = try {
             reader.acquireLatestImage()
         } catch (e: Exception) {
@@ -199,19 +201,26 @@ class ScreenCaptureService : Service() {
 
             recognizer.process(input)
                 .addOnSuccessListener { result ->
-                    val text = result.text.trim()
 
-                    if (text.isNotEmpty()) {
+                    val detectedText = result.text.trim()
+
+                    if (detectedText.isNotEmpty()) {
                         getSharedPreferences("tracker", MODE_PRIVATE)
                             .edit()
-                            .putString("ocr_text", text.take(1200))
+                            .putString(
+                                "ocr_text",
+                                detectedText.take(1200)
+                            )
                             .apply()
                     }
                 }
                 .addOnFailureListener {
                     getSharedPreferences("tracker", MODE_PRIVATE)
                         .edit()
-                        .putString("ocr_text", "OCR could not read the screen")
+                        .putString(
+                            "ocr_text",
+                            "OCR could not read the screen"
+                        )
                         .apply()
                 }
                 .addOnCompleteListener {
@@ -226,6 +235,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun releaseCapture() {
+
         getSharedPreferences("tracker", MODE_PRIVATE)
             .edit()
             .putBoolean("capture_active", false)
@@ -238,19 +248,18 @@ class ScreenCaptureService : Service() {
         imageReader?.close()
         imageReader = null
 
-        projection?.unregisterCallback(
-            object : MediaProjection.Callback() {}
-        )
+        callback?.let {
+            projection?.unregisterCallback(it)
+        }
 
+        callback = null
         projection = null
 
         worker?.quitSafely()
         worker = null
         handler = null
 
-        if (processing.get()) {
-            processing.set(false)
-        }
+        processing.set(false)
     }
 
     override fun onDestroy() {
@@ -260,4 +269,8 @@ class ScreenCaptureService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val RESULT_OK_CODE = -1
+    }
 }
