@@ -4,7 +4,9 @@ import android.app.Service
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -17,6 +19,36 @@ class OverlayService : Service() {
     private lateinit var wm: WindowManager
     private var panel: LinearLayout? = null
     private lateinit var params: WindowManager.LayoutParams
+    private lateinit var ocrText: TextView
+    private lateinit var statusText: TextView
+    private lateinit var autoButton: TextView
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var autoEnabled = false
+
+    private val refresh = object : Runnable {
+        override fun run() {
+            val prefs = getSharedPreferences("tracker", MODE_PRIVATE)
+            val latest = prefs.getString("ocr_text", "No screen text detected")
+            val active = prefs.getBoolean("capture_active", false)
+
+            statusText.text = if (active) {
+                "● SCREEN OBSERVATION ACTIVE"
+            } else {
+                "● SCREEN OBSERVATION STOPPED"
+            }
+
+            ocrText.text = latest ?: "No screen text detected"
+            autoEnabled = prefs.getBoolean("auto_analysis", false)
+            autoButton.text = if (autoEnabled) {
+                "AUTO ANALYSIS: ON"
+            } else {
+                "AUTO ANALYSIS: OFF"
+            }
+
+            handler.postDelayed(this, 1000)
+        }
+    }
 
     private fun text(value: String, size: Float): TextView {
         return TextView(this).apply {
@@ -30,7 +62,6 @@ class OverlayService : Service() {
     override fun onStartCommand(
         intent: Intent?, flags: Int, startId: Int
     ): Int {
-
         if (panel != null) return START_NOT_STICKY
 
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -46,7 +77,7 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val title = text("CHICKEN ROAD 3.0", 15f)
+        val title = text("CHICKEN ROAD 4.0", 15f)
         title.layoutParams = LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
         )
@@ -57,20 +88,36 @@ class OverlayService : Service() {
         header.addView(title)
         header.addView(close)
 
-        val status = text("● OVERLAY ACTIVE", 13f)
-        status.setTextColor(Color.GREEN)
+        statusText = text("● WAITING FOR SCREEN OBSERVATION", 12f)
+        autoButton = text("AUTO ANALYSIS: OFF", 14f)
+        autoButton.setOnClickListener {
+            autoEnabled = !autoEnabled
+            getSharedPreferences("tracker", MODE_PRIVATE)
+                .edit()
+                .putBoolean("auto_analysis", autoEnabled)
+                .apply()
 
-        val signal = text("SIGNAL: OBSERVATION ONLY", 14f)
-        val risk = text("RISK: UNKNOWN", 14f)
-        val confidence = text("CONFIDENCE: NOT AVAILABLE", 13f)
+            autoButton.text = if (autoEnabled) {
+                "AUTO ANALYSIS: ON"
+            } else {
+                "AUTO ANALYSIS: OFF"
+            }
+        }
+
+        val ocrTitle = text("SCREEN TEXT (OCR)", 13f)
+        ocrText = text("No screen text detected yet", 12f)
+
+        val signal = text("SIGNAL: OBSERVATION ONLY", 13f)
+        val risk = text("RISK: UNKNOWN", 13f)
+        val confidence = text("OCR CONFIDENCE: NOT AVAILABLE", 12f)
 
         val historyTitle = text("SESSION HISTORY", 13f)
         val history = text(
-            "No rounds observed yet", 12f
+            "Observed text will appear above. No prediction.",
+            11f
         )
 
         val transparencyLabel = text("Transparency", 12f)
-
         val transparency = SeekBar(this).apply {
             max = 100
             progress = 90
@@ -83,25 +130,22 @@ class OverlayService : Service() {
                     ) {
                         root.alpha = 0.3f + (progress / 100f) * 0.7f
                     }
-
-                    override fun onStartTrackingTouch(
-                        seekBar: SeekBar?
-                    ) {}
-
-                    override fun onStopTrackingTouch(
-                        seekBar: SeekBar?
-                    ) {}
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
                 }
             )
         }
 
         val note = text(
-            "Game outcome cannot be predicted reliably.",
-            11f
+            "OCR reads visible text only. Game outcomes cannot be predicted.",
+            10f
         )
 
         root.addView(header)
-        root.addView(status)
+        root.addView(statusText)
+        root.addView(autoButton)
+        root.addView(ocrTitle)
+        root.addView(ocrText)
         root.addView(signal)
         root.addView(risk)
         root.addView(confidence)
@@ -138,10 +182,8 @@ class OverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX +
-                        (event.rawX - startX).toInt()
-                    params.y = initialY +
-                        (event.rawY - startY).toInt()
+                    params.x = initialX + (event.rawX - startX).toInt()
+                    params.y = initialY + (event.rawY - startY).toInt()
                     wm.updateViewLayout(root, params)
                     true
                 }
@@ -151,15 +193,15 @@ class OverlayService : Service() {
 
         panel = root
         wm.addView(root, params)
+        handler.post(refresh)
 
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(refresh)
         panel?.let {
-            if (::wm.isInitialized) {
-                wm.removeView(it)
-            }
+            if (::wm.isInitialized) wm.removeView(it)
         }
         panel = null
         super.onDestroy()
