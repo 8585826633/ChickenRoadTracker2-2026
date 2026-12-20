@@ -5,11 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
-import android.graphics.Bitmap
+import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
-import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -48,17 +47,31 @@ class ScreenCaptureService : Service() {
             Notification.Builder(this, channelId)
         } else {
             Notification.Builder(this)
-        }.setContentTitle("Chicken Road Tracker")
+        }
+            .setContentTitle("Chicken Road Tracker")
             .setContentText("Screen observation active")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .build()
 
-        startForeground(10, notification)
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(
+                10,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(10, notification)
+        }
 
         val resultCode = intent?.getIntExtra("resultCode", 0) ?: 0
-        val data = intent?.getParcelableExtra<Intent>("data")
+        val data = if (Build.VERSION.SDK_INT >= 33) {
+            intent?.getParcelableExtra("data", Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra<Intent>("data")
+        }
 
-        if (resultCode == 0 || data == null) {
+        if (resultCode != RESULT_OK_CODE || data == null) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -68,6 +81,18 @@ class ScreenCaptureService : Service() {
         ) as MediaProjectionManager
 
         projection = manager.getMediaProjection(resultCode, data)
+
+        if (Build.VERSION.SDK_INT >= 34) {
+            projection?.registerCallback(
+                object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        releaseCapture()
+                        stopSelf()
+                    }
+                },
+                Handler(mainLooper)
+            )
+        }
 
         worker = HandlerThread("ScreenObserver").also {
             it.start()
@@ -80,7 +105,10 @@ class ScreenCaptureService : Service() {
         val density = metrics.densityDpi
 
         imageReader = ImageReader.newInstance(
-            width, height, PixelFormat.RGBA_8888, 2
+            width,
+            height,
+            PixelFormat.RGBA_8888,
+            2
         )
 
         virtualDisplay = projection?.createVirtualDisplay(
@@ -95,20 +123,34 @@ class ScreenCaptureService : Service() {
         )
 
         imageReader?.setOnImageAvailableListener({ reader ->
-            val image: Image? = reader.acquireLatestImage()
+            val image = reader.acquireLatestImage()
             image?.close()
         }, handler)
 
         return START_NOT_STICKY
     }
 
-    override fun onDestroy() {
+    private fun releaseCapture() {
         virtualDisplay?.release()
+        virtualDisplay = null
+
         imageReader?.close()
-        projection?.stop()
+        imageReader = null
+
         worker?.quitSafely()
+        worker = null
+
+        projection = null
+    }
+
+    override fun onDestroy() {
+        releaseCapture()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val RESULT_OK_CODE = -1
+    }
 }
