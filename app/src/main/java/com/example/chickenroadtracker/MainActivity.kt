@@ -15,6 +15,7 @@ import android.widget.TextView
 class MainActivity : Activity() {
 
     private val captureRequest = 1001
+    private lateinit var status: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -25,12 +26,12 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "CHICKEN ROAD TRACKER 3.0"
+            text = "CHICKEN ROAD TRACKER 4.0"
             textSize = 23f
             setPadding(0, 0, 0, 20)
         }
 
-        val status = TextView(this).apply {
+        status = TextView(this).apply {
             text = "Status: Ready"
             textSize = 16f
             setPadding(0, 10, 0, 20)
@@ -41,6 +42,7 @@ class MainActivity : Activity() {
                 text = label
                 setOnClickListener { action() }
             }
+
             layout.addView(
                 button,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -71,7 +73,7 @@ class MainActivity : Activity() {
             status.text = "Overlay: Stopped"
         }
 
-        addButton("START SCREEN CAPTURE") {
+        addButton("START SCREEN OBSERVATION") {
             val manager = getSystemService(
                 MEDIA_PROJECTION_SERVICE
             ) as MediaProjectionManager
@@ -82,15 +84,25 @@ class MainActivity : Activity() {
             )
         }
 
-        addButton("STOP SCREEN CAPTURE") {
+        addButton("STOP SCREEN OBSERVATION") {
             stopService(
                 Intent(this, ScreenCaptureService::class.java)
             )
-            status.text = "Screen Capture: Stopped"
+            status.text = "Screen Observation: Stopped"
         }
 
         val note = TextView(this).apply {
-            text = "Observation only. Future game results cannot be reliably predicted."
+            text = """
+                Instructions:
+                1. Start Overlay.
+                2. Start Screen Observation.
+                3. Allow screen sharing.
+                4. Turn Auto Analysis ON in the overlay.
+
+                OCR reads visible text only.
+                It cannot predict future game results.
+            """.trimIndent()
+
             textSize = 13f
             setPadding(0, 20, 0, 0)
         }
@@ -102,6 +114,7 @@ class MainActivity : Activity() {
         setContentView(layout)
     }
 
+    @Deprecated("Deprecated in Android API")
     override fun onActivityResult(
         requestCode: Int,
         resultCode: Int,
@@ -125,6 +138,10 @@ class MainActivity : Activity() {
                 } else {
                     startService(serviceIntent)
                 }
+
+                status.text = "Screen Observation: Starting"
+            } else {
+                status.text = "Screen sharing permission not granted"
             }
         }
     }
